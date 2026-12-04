@@ -566,6 +566,6 @@ app.listen(PORT, "0.0.0.0", () => {
     );
     const data = response.data;
     const arr = Array.isArray(data) ? data : (data?.results || data?.products || data?.content || data?.items || data?.data?.results || data?.data?.products || []);
-    console.log("[DIAG HUB]", JSON.stringify({ status: response.status, keys: data && typeof data === "object" ? Object.keys(data) : [], count: Array.isArray(arr) ? arr.length : null, sample: Array.isArray(arr) ? arr.slice(0, 2) : data }));
+    console.log("[DIAG HUB]", JSON.stringify({ status: response.status, keys: data && typeof data === "object" ? Object.keys(data) : [], sample: JSON.stringify(data).slice(0, 9000) }));
   })().catch(error => console.error("[DIAG HUB ERRO]", error.message));
 });
