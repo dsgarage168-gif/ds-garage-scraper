@@ -20,7 +20,9 @@ app.use((req, res, next) => {
 const PORT = process.env.PORT || 10000;
 
 const AFFILIATE_ENDPOINT =
-  "https://www.mercadolivre.com.br/affiliate-program/api/v2/affiliates/createLink";
+  "https://www.mercadolivre.com.br/affiliate-program/api/v2/stripe/user/links";
+const AFFILIATE_HUB_SEARCH_ENDPOINT =
+  "https://www.mercadolivre.com.br/affiliate-program/api/hub/search?is_affiliate=true&device=desktop";
 
 function resposta(res, status, dados) {
   return res.status(status).json(dados);
@@ -116,20 +118,9 @@ async function executarAfiliadoEmFila(fn) {
   return execucao;
 }
 
-async function criarLinkAfiliado({
-  itemId,
-  originUrl,
-  credenciais
-}) {
-  const payload = {
-    itemId: itemId,
-    itemAddToList: itemId,
-    tag: credenciais.tag,
-    type: "product",
-    buyBoxWinner: itemId,
-    extraCommission: "true",
-    urls: [originUrl]
-  };
+async function criarLinkAfiliado({ itemId, originUrl, credenciais }) {
+  const canonicalUrl = `https://${originUrl}`;
+  const payload = { url: canonicalUrl, tag: credenciais.tag };
 
   return executarAfiliadoEmFila(async () => {
     const response = await axios.post(
@@ -142,14 +133,11 @@ async function criarLinkAfiliado({
           Accept: "application/json, text/plain, */*",
           "Content-Type": "application/json",
           Origin: "https://www.mercadolivre.com.br",
-          Referer:
-            "https://www.mercadolivre.com.br/afiliados/hub?is_affiliate=true",
-          "User-Agent":
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152.0.0.0 Safari/537.36",
+          Referer: "https://www.mercadolivre.com.br/afiliados/hub?is_affiliate=true",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152.0.0.0 Safari/537.36",
           "X-CSRF-Token": credenciais.csrf,
           Cookie: credenciais.cookie
-        },
-        data: payload
+        }
       }
     );
 
@@ -159,7 +147,7 @@ async function criarLinkAfiliado({
       retry_after_seconds: Number.isFinite(retryHeader) && retryHeader > 0
         ? Math.min(retryHeader, 120)
         : null,
-      payload_enviado: payload,
+      payload_enviado: { url: canonicalUrl, tag_configurada: true },
       resposta: response.data
     };
   });
@@ -206,18 +194,32 @@ app.get("/buscar", (req, res) => {
 
 /*
 |--------------------------------------------------------------------------
-| DIAGNÓSTICO TEMPORÁRIO DO HUB DE AFILIADOS
+| BUSCA DE OFERTAS NO HUB DE AFILIADOS
 |--------------------------------------------------------------------------
 */
-app.get("/_diag_hub_9f4c2a71", async (req, res) => {
-  const credenciais = obterCredenciais();
-  if (!credenciais.cookie || !credenciais.csrf || !credenciais.tag) {
-    return resposta(res, 400, { ok: false, config: validarConfiguracao() });
+const TERMOS_OFERTAS_ML = new Set([
+  "pneu automotivo",
+  "ferramentas automotivas",
+  "limpeza automotiva",
+  "som automotivo",
+  "acessorios automotivos"
+]);
+
+app.get("/buscar-ofertas", async (req, res) => {
+  const termo = String(req.query.termo || "").trim().toLowerCase();
+  if (!TERMOS_OFERTAS_ML.has(termo)) {
+    return resposta(res, 400, { sucesso: false, erro: "Termo de busca não permitido." });
   }
+
+  const credenciais = obterCredenciais();
+  if (!credenciais.cookie || !credenciais.csrf) {
+    return resposta(res, 503, { sucesso: false, erro: "Sessão de afiliado não configurada." });
+  }
+
   try {
     const response = await axios.post(
-      "https://www.mercadolivre.com.br/affiliate-program/api/hub/search?is_affiliate=true&device=desktop",
-      { search: "", sort: "relevance", filters: [{ id: "best_seller", value: true }], offset: 0 },
+      AFFILIATE_HUB_SEARCH_ENDPOINT,
+      { search: termo, sort: "relevance", filters: [], offset: 0 },
       {
         timeout: 30000,
         validateStatus: () => true,
@@ -232,17 +234,59 @@ app.get("/_diag_hub_9f4c2a71", async (req, res) => {
         }
       }
     );
-    const data = response.data;
-    const arr = Array.isArray(data) ? data : (data?.results || data?.products || data?.content || data?.items || data?.data?.results || data?.data?.products || []);
+
+    if (response.status < 200 || response.status >= 300) {
+      return resposta(res, response.status >= 400 ? response.status : 502, {
+        sucesso: false,
+        etapa: "hub_search",
+        http_status: response.status
+      });
+    }
+
+    const cards = response.data?.polycard_client_model?.polycards || [];
+    const ofertas = cards.map(card => {
+      const components = Array.isArray(card.components)
+        ? card.components
+        : Object.values(card.components || {});
+      const titulo = components.find(c => c.type === "title")?.title?.text || "";
+      const price = components.find(c => c.type === "price")?.price || {};
+      const itemId = String(card.metadata?.id || "");
+      const productId = String(card.metadata?.product_id || "");
+      const url = String(card.metadata?.url || "").split("?")[0].split("#")[0];
+      const pictureId = card.pictures?.pictures?.[0]?.id || "";
+      const preco = Number(price.current_price?.value || 0);
+      const original = Number(price.previous_price?.value || preco);
+      const originUrl = limparOriginUrl(url);
+
+      if (!/^MLB\d{6,}$/.test(itemId) || !titulo || !originUrl || !pictureId || preco <= 0) {
+        return null;
+      }
+
+      return {
+        itemId,
+        productId,
+        nome: titulo,
+        preco,
+        original,
+        imagem: `https://http2.mlstatic.com/D_NQ_NP_2X_${pictureId}-O.jpg`,
+        originUrl: `https://${originUrl}`,
+        source: "affiliate_hub"
+      };
+    }).filter(Boolean);
+
     return resposta(res, 200, {
-      ok: response.status >= 200 && response.status < 300,
-      http_status: response.status,
-      top_level_keys: data && typeof data === "object" ? Object.keys(data) : [],
-      array_length: Array.isArray(arr) ? arr.length : null,
-      sample: Array.isArray(arr) ? arr.slice(0, 2) : data
+      sucesso: true,
+      termo,
+      quantidade: ofertas.length,
+      ofertas
     });
   } catch (error) {
-    return resposta(res, 500, { ok: false, erro: error.message });
+    console.error("[HUB SEARCH ERRO]", termo, error.message);
+    return resposta(res, 502, {
+      sucesso: false,
+      etapa: "hub_search",
+      erro: error.message
+    });
   }
 });
 
@@ -482,11 +526,7 @@ app.get("/teste-afiliado", async (req, res) => {
     }
 
     return resposta(res, 200, {
-      sucesso:
-        resultado.resposta?.total_success > 0 ||
-        resultado.resposta?.urls?.some(
-          item => item?.created === true
-        ) === true,
+      sucesso: !!resultado.resposta?.short_url,
 
       http_status: resultado.http_status,
 
@@ -544,54 +584,5 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log(
     `DS Garage afiliados rodando na porta ${PORT}`
   );
-  // Diagnóstico temporário: valida buscas automotivas e link curto na Central de Afiliados.
-  (async () => {
-    const credenciais = obterCredenciais();
-    if (!credenciais.cookie || !credenciais.csrf || !credenciais.tag) {
-      console.log("[DIAG HUB] credenciais ausentes");
-      return;
-    }
-    const termos = ["pneu automotivo", "ferramentas automotivas", "limpeza automotiva", "som automotivo", "performance automotiva"];
-    let primeiroProduto = null;
-    for (const termo of termos) {
-      const response = await axios.post(
-        "https://www.mercadolivre.com.br/affiliate-program/api/hub/search?is_affiliate=true&device=desktop",
-        { search: termo, sort: "relevance", filters: [], offset: 0 },
-        { timeout: 30000, validateStatus: () => true, headers: {
-          Accept: "application/json, text/plain, */*",
-          "Content-Type": "application/json",
-          Origin: "https://www.mercadolivre.com.br",
-          Referer: "https://www.mercadolivre.com.br/afiliados/hub?is_affiliate=true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152.0.0.0 Safari/537.36",
-          "X-CSRF-Token": credenciais.csrf,
-          Cookie: credenciais.cookie
-        }}
-      );
-      const cards = response.data?.polycard_client_model?.polycards || [];
-      const amostra = cards.slice(0, 4).map(card => {
-        const components = Array.isArray(card.components) ? card.components : Object.values(card.components || {});
-        const title = components.find(c => c.type === "title")?.title?.text || null;
-        const price = components.find(c => c.type === "price")?.price || {};
-        return { title, current: price.current_price?.value ?? null, previous: price.previous_price?.value ?? null, itemId: card.metadata?.id || null, url: card.metadata?.url || null, picture: card.pictures?.pictures?.[0]?.id || null };
-      });
-      console.log("[DIAG HUB TERMO]", JSON.stringify({ termo, status: response.status, total: cards.length, amostra }));
-      if (!primeiroProduto) primeiroProduto = amostra.find(x => x.itemId && x.url);
-    }
-    if (primeiroProduto) {
-      const link = await axios.post(
-        "https://www.mercadolivre.com.br/affiliate-program/api/v2/stripe/user/links",
-        { url: "https://" + primeiroProduto.url.split("?")[0], tag: credenciais.tag },
-        { timeout: 30000, validateStatus: () => true, headers: {
-          Accept: "application/json, text/plain, */*",
-          "Content-Type": "application/json",
-          Origin: "https://www.mercadolivre.com.br",
-          Referer: "https://www.mercadolivre.com.br/afiliados/hub?is_affiliate=true",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152.0.0.0 Safari/537.36",
-          "X-CSRF-Token": credenciais.csrf,
-          Cookie: credenciais.cookie
-        }}
-      );
-      console.log("[DIAG LINK]", JSON.stringify({ status: link.status, success: !!link.data?.short_url, hasShortUrl: !!link.data?.short_url, keys: link.data && typeof link.data === "object" ? Object.keys(link.data) : [] }));
-    }
-  })().catch(error => console.error("[DIAG HUB ERRO]", error.message));
+
 });
