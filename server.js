@@ -544,4 +544,28 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log(
     `DS Garage afiliados rodando na porta ${PORT}`
   );
+  // Diagnóstico temporário: confirma se o feed de ofertas do hub está acessível.
+  (async () => {
+    const credenciais = obterCredenciais();
+    if (!credenciais.cookie || !credenciais.csrf) {
+      console.log("[DIAG HUB] credenciais ausentes");
+      return;
+    }
+    const response = await axios.post(
+      "https://www.mercadolivre.com.br/affiliate-program/api/hub/search?is_affiliate=true&device=desktop",
+      { search: "", sort: "relevance", filters: [{ id: "best_seller", value: true }], offset: 0 },
+      { timeout: 30000, validateStatus: () => true, headers: {
+        Accept: "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        Origin: "https://www.mercadolivre.com.br",
+        Referer: "https://www.mercadolivre.com.br/afiliados/hub?is_affiliate=true",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152.0.0.0 Safari/537.36",
+        "X-CSRF-Token": credenciais.csrf,
+        Cookie: credenciais.cookie
+      }}
+    );
+    const data = response.data;
+    const arr = Array.isArray(data) ? data : (data?.results || data?.products || data?.content || data?.items || data?.data?.results || data?.data?.products || []);
+    console.log("[DIAG HUB]", JSON.stringify({ status: response.status, keys: data && typeof data === "object" ? Object.keys(data) : [], count: Array.isArray(arr) ? arr.length : null, sample: Array.isArray(arr) ? arr.slice(0, 2) : data }));
+  })().catch(error => console.error("[DIAG HUB ERRO]", error.message));
 });
