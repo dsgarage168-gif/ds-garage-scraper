@@ -206,6 +206,48 @@ app.get("/buscar", (req, res) => {
 
 /*
 |--------------------------------------------------------------------------
+| DIAGNÓSTICO TEMPORÁRIO DO HUB DE AFILIADOS
+|--------------------------------------------------------------------------
+*/
+app.get("/_diag_hub_9f4c2a71", async (req, res) => {
+  const credenciais = obterCredenciais();
+  if (!credenciais.cookie || !credenciais.csrf || !credenciais.tag) {
+    return resposta(res, 400, { ok: false, config: validarConfiguracao() });
+  }
+  try {
+    const response = await axios.post(
+      "https://www.mercadolivre.com.br/affiliate-program/api/hub/search?is_affiliate=true&device=desktop",
+      { search: "", sort: "relevance", filters: [{ id: "best_seller", value: true }], offset: 0 },
+      {
+        timeout: 30000,
+        validateStatus: () => true,
+        headers: {
+          Accept: "application/json, text/plain, */*",
+          "Content-Type": "application/json",
+          Origin: "https://www.mercadolivre.com.br",
+          Referer: "https://www.mercadolivre.com.br/afiliados/hub?is_affiliate=true",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/152.0.0.0 Safari/537.36",
+          "X-CSRF-Token": credenciais.csrf,
+          Cookie: credenciais.cookie
+        }
+      }
+    );
+    const data = response.data;
+    const arr = Array.isArray(data) ? data : (data?.results || data?.products || data?.content || data?.items || data?.data?.results || data?.data?.products || []);
+    return resposta(res, 200, {
+      ok: response.status >= 200 && response.status < 300,
+      http_status: response.status,
+      top_level_keys: data && typeof data === "object" ? Object.keys(data) : [],
+      array_length: Array.isArray(arr) ? arr.length : null,
+      sample: Array.isArray(arr) ? arr.slice(0, 2) : data
+    });
+  } catch (error) {
+    return resposta(res, 500, { ok: false, erro: error.message });
+  }
+});
+
+/*
+|--------------------------------------------------------------------------
 | STATUS DAS CREDENCIAIS
 |--------------------------------------------------------------------------
 |
