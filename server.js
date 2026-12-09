@@ -28,6 +28,39 @@ function resposta(res, status, dados) {
   return res.status(status).json(dados);
 }
 
+function resumirErroAfiliado(data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { tipo_resposta: typeof data };
+  }
+
+  const resumo = { campos_recebidos: Object.keys(data).slice(0, 20) };
+  for (const campo of ["error", "message", "error_description", "code", "status", "title"]) {
+    const valor = data[campo];
+    if (typeof valor === "string" || typeof valor === "number") {
+      resumo[campo] = String(valor).slice(0, 240);
+    }
+  }
+
+  if (Array.isArray(data.errors)) {
+    resumo.errors = data.errors.slice(0, 5).map((item) => {
+      if (!item || typeof item !== "object") return String(item).slice(0, 160);
+      const erro = {};
+      for (const campo of ["field", "path", "code", "message", "description"]) {
+        if (typeof item[campo] === "string" || typeof item[campo] === "number") {
+          erro[campo] = String(item[campo]).slice(0, 180);
+        }
+      }
+      return erro;
+    });
+  }
+
+  if (data.data && typeof data.data === "object" && !Array.isArray(data.data)) {
+    resumo.data_campos = Object.keys(data.data).slice(0, 20);
+  }
+
+  return resumo;
+}
+
 app.get("/health", (req, res) => {
   return resposta(res, 200, {
     ok: true,
@@ -552,11 +585,14 @@ app.get("/teste-afiliado", async (req, res) => {
         mensagemErro = "O Mercado Livre rejeitou os dados enviados para gerar o link.";
       }
 
+      const diagnosticoUpstream = resumirErroAfiliado(resultado.resposta);
+
       console.error("[CREATE LINK SEM SUCESSO]", JSON.stringify({
         item_id: itemId,
         upstream_http_status: upstreamStatus,
         codigo: codigoDiagnostico,
-        short_url_recebida: !!shortUrl
+        short_url_recebida: !!shortUrl,
+        upstream_diagnostico: diagnosticoUpstream
       }));
 
       return resposta(res, statusResposta, {
@@ -566,7 +602,8 @@ app.get("/teste-afiliado", async (req, res) => {
         http_status: upstreamStatus,
         codigo_diagnostico: codigoDiagnostico,
         retryable: temporario,
-        erro: mensagemErro
+        erro: mensagemErro,
+        upstream_diagnostico: diagnosticoUpstream
       });
     }
 
