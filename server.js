@@ -107,24 +107,42 @@ function limparOriginUrl(url) {
   if (!url) return null;
 
   let valor = String(url).trim();
-
-  // Remove protocolo
   valor = valor.replace(/^https?:\/\//i, "");
-
-  // Remove parâmetros e fragmentos.
-  // O createLink funciona melhor com a URL limpa da página.
   valor = valor.split("?")[0];
   valor = valor.split("#")[0];
-
-  // Remove barra final
   valor = valor.replace(/\/+$/, "");
 
-  // Garante domínio Mercado Livre
   if (!/^www\.mercadolivre\.com\.br\//i.test(valor)) {
     return null;
   }
 
   return valor;
+}
+
+// O createLink exige a página de catálogo. Não confundimos item_id com product_id.
+function montarOriginUrlCatalogo(productId, urlRecebida) {
+  let catalogId = /^MLB\d{6,}$/.test(String(productId || "").trim())
+    ? String(productId).trim()
+    : null;
+
+  if (!catalogId && urlRecebida) {
+    try {
+      const url = new URL(String(urlRecebida).trim());
+      const hostValido = [
+        "www.mercadolivre.com.br",
+        "mercadolivre.com.br"
+      ].includes(url.hostname.toLowerCase());
+      const match = url.pathname.match(/\/p\/(MLB\d{6,})(?:\/|$)/i);
+
+      if (hostValido && match) catalogId = match[1].toUpperCase();
+    } catch {
+      // URL inválida: o produto será descartado no feed.
+    }
+  }
+
+  return catalogId
+    ? `www.mercadolivre.com.br/p/${catalogId}`
+    : null;
 }
 
 function extrairOriginDoItem(itemId, urlRecebida) {
@@ -297,11 +315,11 @@ app.get("/buscar-ofertas", async (req, res) => {
       const price = components.find(c => c.type === "price")?.price || {};
       const itemId = String(card.metadata?.id || "");
       const productId = String(card.metadata?.product_id || "");
-      const url = String(card.metadata?.url || "").split("?")[0].split("#")[0];
+      const url = String(card.metadata?.url || "");
       const pictureId = card.pictures?.pictures?.[0]?.id || "";
       const preco = Number(price.current_price?.value || 0);
       const original = Number(price.previous_price?.value || preco);
-      const originUrl = limparOriginUrl(url);
+      const originUrl = montarOriginUrlCatalogo(productId, url);
 
       if (!/^MLB\d{6,}$/.test(itemId) || !titulo || !originUrl || !pictureId || preco <= 0) {
         return null;
