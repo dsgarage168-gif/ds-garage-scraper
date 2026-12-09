@@ -41,6 +41,18 @@ function resumirErroAfiliado(data) {
     }
   }
 
+  if (typeof data.error === "string" || typeof data.error === "number") {
+    resumo.error = String(data.error).slice(0, 240);
+  } else if (data.error && typeof data.error === "object" && !Array.isArray(data.error)) {
+    resumo.error_campos = Object.keys(data.error).slice(0, 20);
+    for (const campo of ["code", "type", "message", "description", "status", "detail"]) {
+      const valor = data.error[campo];
+      if (typeof valor === "string" || typeof valor === "number") {
+        resumo["error_" + campo] = String(valor).slice(0, 240);
+      }
+    }
+  }
+
   if (Array.isArray(data.errors)) {
     resumo.errors = data.errors.slice(0, 5).map((item) => {
       if (!item || typeof item !== "object") return String(item).slice(0, 160);
