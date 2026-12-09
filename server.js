@@ -514,29 +514,68 @@ app.get("/teste-afiliado", async (req, res) => {
       });
     }
 
-    if (resultado.http_status >= 500) {
-      res.set("Retry-After", "15");
-      return resposta(res, 503, {
+    const shortUrl =
+      resultado.resposta?.short_url ||
+      resultado.resposta?.urls?.[0]?.short_url ||
+      resultado.resposta?.data?.short_url ||
+      resultado.resposta?.data?.urls?.[0]?.short_url ||
+      null;
+
+    if (resultado.http_status < 200 || resultado.http_status >= 300 || !shortUrl) {
+      const upstreamStatus = Number(resultado.http_status || 0);
+      const temporario = upstreamStatus >= 500;
+      const statusResposta =
+        upstreamStatus === 401 || upstreamStatus === 403
+          ? upstreamStatus
+          : upstreamStatus === 429
+            ? 429
+            : temporario
+              ? 503
+              : 502;
+
+      if (temporario) res.set("Retry-After", "30");
+
+      let codigoDiagnostico = "RESPOSTA_SEM_LINK";
+      let mensagemErro = "O Mercado Livre respondeu, mas não forneceu um link de afiliado.";
+
+      if (upstreamStatus === 401 || upstreamStatus === 403) {
+        codigoDiagnostico = "SESSAO_OU_PERMISSAO";
+        mensagemErro = "O Mercado Livre recusou a sessão ou a permissão de afiliado. Atualize a sessão e o token CSRF no Render.";
+      } else if (upstreamStatus === 429) {
+        codigoDiagnostico = "RATE_LIMIT";
+        mensagemErro = "O Mercado Livre limitou temporariamente a geração de links.";
+      } else if (temporario) {
+        codigoDiagnostico = "ML_INDISPONIVEL";
+        mensagemErro = "O serviço de afiliados do Mercado Livre está temporariamente indisponível.";
+      } else if (upstreamStatus >= 400) {
+        codigoDiagnostico = "DADOS_REJEITADOS";
+        mensagemErro = "O Mercado Livre rejeitou os dados enviados para gerar o link.";
+      }
+
+      console.error("[CREATE LINK SEM SUCESSO]", JSON.stringify({
+        item_id: itemId,
+        upstream_http_status: upstreamStatus,
+        codigo: codigoDiagnostico,
+        short_url_recebida: !!shortUrl
+      }));
+
+      return resposta(res, statusResposta, {
         sucesso: false,
         etapa: "createLink",
-        http_status: resultado.http_status,
         item_id: itemId,
-        erro: "O serviço de afiliados do Mercado Livre está temporariamente indisponível."
+        http_status: upstreamStatus,
+        codigo_diagnostico: codigoDiagnostico,
+        retryable: temporario,
+        erro: mensagemErro
       });
     }
 
     return resposta(res, 200, {
-      sucesso: !!resultado.resposta?.short_url,
-
+      sucesso: true,
       http_status: resultado.http_status,
-
       item_id: itemId,
-
-      origin_url: originUrl,
-
-      tag: credenciais.tag,
-
-      resposta: resultado.resposta
+      short_url: shortUrl,
+      resposta: { short_url: shortUrl }
     });
   } catch (error) {
     return resposta(res, 500, {
